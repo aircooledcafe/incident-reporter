@@ -427,3 +427,27 @@ body {
   --bs-table-border-color: var(--lb-border);
   color: var(--lb-text-primary);
 }
+
+.badge-cre {
+  background-color: rgba(168, 85, 247, 0.2) !important;
+  border: 1px solid #c084fc !important;
+  color: #e9d5ff !important;
+}
+
+.btn-cre-toggle {
+  background-color: transparent;
+  border: 1px solid #6b7280;
+  color: var(--lb-text-secondary);
+}
+
+.btn-cre-toggle:hover {
+  border-color: #c084fc;
+  color: #e9d5ff;
+  background-color: rgba(168, 85, 247, 0.14);
+}
+
+.btn-cre-toggle.active {
+  background-color: rgba(168, 85, 247, 0.25);
+  border-color: #c084fc;
+  color: #f3e8ff;
+}

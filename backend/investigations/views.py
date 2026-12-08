@@ -18,6 +18,7 @@ from .models import (
     Project,
     RelatedIncident,
     ExternalResearch,
+    LessonLearned,
     EvidenceItem,
     EvidenceScreenshot,
     EvidencePcap,
@@ -43,6 +44,7 @@ from .serializers import (
     ProjectSerializer,
     RelatedIncidentSerializer,
     ExternalResearchSerializer,
+    LessonLearnedSerializer,
     EvidenceItemSerializer,
     EvidenceScreenshotSerializer,
     EvidencePcapSerializer,
@@ -59,6 +61,15 @@ def _clean_query_str(value) -> str:
     if value is None:
         return ""
     return str(value).replace("\x00", "").strip()
+
+
+def _parse_bool_query_param(raw_val):
+    cleaned = _clean_query_str(raw_val).lower()
+    if cleaned in ('true', '1', 'yes'):
+        return True
+    if cleaned in ('false', '0', 'no'):
+        return False
+    return None
 
 
 def _filter_by_customer_param(qs, cust_param, fk_field: str = "customer_id", code_lookup: str = "customer__customer_id__iexact"):
@@ -171,6 +182,7 @@ class InvestigationViewSet(viewsets.ModelViewSet):
             'customer__contacts',
             'related_incidents',
             'external_research_items',
+            'lessons_learned',
             'evidence_items__created_by',
             'evidence_items__screenshots__created_by',
             'evidence_items__pcaps__created_by',
@@ -207,6 +219,15 @@ class InvestigationViewSet(viewsets.ModelViewSet):
             cleaned_code = _clean_query_str(inv_code)
             if cleaned_code:
                 qs = qs.filter(investigation_id__iexact=cleaned_code)
+        cre_param = self.request.query_params.get('is_customer_reported')
+        if cre_param is None:
+            cre_param = self.request.query_params.get('cre')
+        cre_bool = _parse_bool_query_param(cre_param)
+        if cre_bool is not None:
+            qs = qs.filter(is_customer_reported=cre_bool)
+        locked_bool = _parse_bool_query_param(self.request.query_params.get('is_locked'))
+        if locked_bool is not None:
+            qs = qs.filter(is_locked=locked_bool)
         return qs
 
     def perform_create(self, serializer):
@@ -615,6 +636,48 @@ class ExternalResearchViewSet(viewsets.ModelViewSet):
             assert_project_unlocked(serializer.validated_data['investigation'])
         instance = serializer.save()
         instance.investigation.sync_archive_manifest()
+
+    def perform_destroy(self, instance):
+        inv = instance.investigation
+        assert_project_unlocked(inv)
+        instance.delete()
+        inv.sync_archive_manifest()
+
+
+class LessonLearnedViewSet(viewsets.ModelViewSet):
+    queryset = LessonLearned.objects.select_related('investigation').all()
+    serializer_class = LessonLearnedSerializer
+    permission_classes = [InvestigationItemPermission]
+
+    def get_queryset(self):
+        qs = super().get_queryset()
+        inv_id = (
+            self.request.query_params.get('investigation')
+            or self.request.query_params.get('investigation_id')
+            or self.request.query_params.get('project')
+        )
+        if inv_id:
+            qs = _filter_by_investigation_param(qs, inv_id)
+        return qs
+
+    def perform_create(self, serializer):
+        inv = serializer.validated_data.get('investigation')
+        assert_project_unlocked(inv)
+        analyst = (serializer.validated_data.get('analyst_name') or '').strip()
+        if not analyst:
+            analyst = get_user_display_name(self.request.user)
+        instance = serializer.save(analyst_name=analyst)
+        instance.investigation.sync_archive_manifest()
+
+    def perform_update(self, serializer):
+        old_inv = serializer.instance.investigation
+        assert_project_unlocked(old_inv)
+        if 'investigation' in serializer.validated_data:
+            assert_project_unlocked(serializer.validated_data['investigation'])
+        instance = serializer.save()
+        instance.investigation.sync_archive_manifest()
+        if old_inv.pk != instance.investigation_id:
+            old_inv.sync_archive_manifest()
 
     def perform_destroy(self, instance):
         inv = instance.investigation

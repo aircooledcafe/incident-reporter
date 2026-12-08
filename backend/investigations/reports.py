@@ -393,7 +393,9 @@ def generate_key_evidence_odt(project) -> tuple[bytes, Path]:
                 tr = TableRow()
                 for cell_val in row:
                     tc = TableCell(stylename=td_cell_style, valuetype="string")
-                    tc.addElement(P(stylename=body_style, text=str(cell_val or "—")))
+                    raw_lines = str(cell_val or "—").splitlines() or ["—"]
+                    for line_txt in raw_lines:
+                        tc.addElement(P(stylename=body_style, text=line_txt or " "))
                     tr.addElement(tc)
                 table.addElement(tr)
 
@@ -540,6 +542,28 @@ def generate_key_evidence_odt(project) -> tuple[bytes, Path]:
             for row in mitre_rows
         ],
     )
+
+    lessons = list(project.lessons_learned.all())
+    if lessons or project.is_customer_reported:
+        doc.text.addElement(H(outlinelevel=2, stylename=h2_style, text="Lessons Learned"))
+        add_odf_table(
+            "LessonsLearnedTable",
+            [
+                "Issue Identified",
+                "Detailed Description",
+                "Solution / Remediation",
+                "Action By",
+            ],
+            [
+                [
+                    lesson.issue_identified or "—",
+                    lesson.detailed_description or "—",
+                    lesson.solution_remediation or "—",
+                    lesson.action_owner or "—",
+                ]
+                for lesson in lessons
+            ],
+        )
 
     buf = io.BytesIO()
     doc.write(buf)
@@ -714,6 +738,26 @@ def generate_key_evidence_markdown(project) -> tuple[str, Path, bytes, Path]:
     else:
         lines.append("| None recorded | — | — |")
     lines.append("")
+
+    lessons = list(project.lessons_learned.all())
+    if lessons or project.is_customer_reported:
+        lines.extend([
+            "## Lessons Learned",
+            "",
+            "| Issue Identified | Detailed Description | Solution / Remediation | Action By |",
+            "| --- | --- | --- | --- |",
+        ])
+        if lessons:
+            for lesson in lessons:
+                lines.append(
+                    f"| {_escape_md_cell(lesson.issue_identified or '—')} "
+                    f"| {_escape_md_cell(lesson.detailed_description or '—')} "
+                    f"| {_escape_md_cell(lesson.solution_remediation or '—')} "
+                    f"| {_escape_md_cell(lesson.action_owner or '—')} |"
+                )
+        else:
+            lines.append("| None recorded | — | — | — |")
+        lines.append("")
 
     md_content = "\n".join(lines)
     md_filename = build_investigation_report_filename(project, "md")

@@ -16,6 +16,7 @@ from .models import (
     Project,
     RelatedIncident,
     ExternalResearch,
+    LessonLearned,
     EvidenceItem,
     EvidenceScreenshot,
     EvidencePcap,
@@ -813,6 +814,75 @@ class ExternalResearchSerializer(serializers.ModelSerializer):
         return ret
 
 
+class LessonLearnedSerializer(serializers.ModelSerializer):
+    investigation = serializers.PrimaryKeyRelatedField(
+        queryset=Investigation.objects.all(),
+        required=False,
+    )
+    project = serializers.PrimaryKeyRelatedField(
+        queryset=Investigation.objects.all(),
+        required=False,
+        write_only=True,
+    )
+
+    class Meta:
+        model = LessonLearned
+        fields = [
+            'id',
+            'investigation',
+            'project',
+            'issue_identified',
+            'detailed_description',
+            'solution_remediation',
+            'action_owner',
+            'analyst_name',
+            'created_at',
+            'updated_at',
+        ]
+        read_only_fields = ['id', 'created_at', 'updated_at']
+
+    def to_internal_value(self, data):
+        return super().to_internal_value(_resolve_investigation_reference(data))
+
+    def validate(self, attrs):
+        if self.instance is None and 'investigation' not in attrs and 'project' not in attrs:
+            raise serializers.ValidationError({'investigation': 'This field is required.'})
+        fields_to_check = (
+            'issue_identified',
+            'detailed_description',
+            'solution_remediation',
+            'action_owner',
+        )
+        merged = {}
+        for f in fields_to_check:
+            if f in attrs:
+                merged[f] = attrs.get(f) or ''
+            elif self.instance is not None:
+                merged[f] = getattr(self.instance, f, '') or ''
+            else:
+                merged[f] = ''
+        if not any(str(val).strip() for val in merged.values()):
+            raise serializers.ValidationError(
+                'At least one Lessons Learned field must be provided.'
+            )
+        return attrs
+
+    def create(self, validated_data):
+        if 'project' in validated_data and 'investigation' not in validated_data:
+            validated_data['investigation'] = validated_data.pop('project')
+        elif 'project' in validated_data:
+            validated_data.pop('project')
+        return super().create(validated_data)
+
+    def to_representation(self, instance):
+        ret = super().to_representation(instance)
+        inv_code = getattr(instance.investigation, 'investigation_id', '') if instance.investigation else ''
+        ret['investigation_id'] = inv_code
+        ret['investigation_code'] = inv_code
+        ret['project'] = instance.investigation_id
+        return ret
+
+
 class InvestigationSerializer(serializers.ModelSerializer):
     investigation_id = serializers.CharField(required=False, allow_blank=True)
     customer_detail = CustomerSerializer(source='customer', read_only=True)
@@ -827,6 +897,7 @@ class InvestigationSerializer(serializers.ModelSerializer):
     )
     related_incidents = RelatedIncidentSerializer(many=True, read_only=True)
     external_research_items = ExternalResearchSerializer(many=True, read_only=True)
+    lessons_learned = LessonLearnedSerializer(many=True, read_only=True)
     timeline_evidence = serializers.SerializerMethodField()
     evidence_count = serializers.SerializerMethodField()
     key_evidence_count = serializers.SerializerMethodField()
@@ -865,8 +936,10 @@ class InvestigationSerializer(serializers.ModelSerializer):
             'external_research_link',
             'external_research_summary',
             'external_research_items',
+            'lessons_learned',
             'status',
             'status_display',
+            'is_customer_reported',
             'is_locked',
             'locked_by',
             'locked_by_username',

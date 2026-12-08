@@ -43,12 +43,23 @@ import {
   X,
   PanelLeftClose,
   PanelLeftOpen,
+  Flag,
+  Link2,
+  Check,
 } from 'lucide-react';
 import { api, safeHref } from './api';
+import {
+  parseLocationRoute,
+  buildInvestigationPath,
+  buildInvestigationUrl,
+  syncBrowserUrl,
+  copyTextToClipboard,
+} from './routing';
 import HomeDashboard from './HomeDashboard';
 import AccountProfileModal from './AccountProfileModal';
 import CustomerManagementModal from './CustomerManagementModal';
 import ProjectOverviewExtras from './ProjectOverviewExtras';
+import LessonsLearnedSection from './LessonsLearnedSection';
 import EvidenceDetailModal from './EvidenceDetailModal';
 import { MitreTacticsSelect, MitreTechniquesSelect } from './MitreMultiSelect';
 
@@ -91,11 +102,24 @@ const EMPTY_INVESTIGATION_FORM = {
   external_research_link: '',
   external_research_summary: '',
   status: 'INVESTIGATING',
+  is_customer_reported: false,
   lead_analyst_user: '',
   lead_analyst: '',
 };
 
 const EMPTY_PROJECT_FORM = EMPTY_INVESTIGATION_FORM;
+
+function findProjectByRef(list, ref) {
+  if (!ref && ref !== 0) return null;
+  const target = String(ref).trim().toLowerCase();
+  return (
+    list.find(
+      (p) =>
+        (p.investigation_id && p.investigation_id.toLowerCase() === target) ||
+        String(p.id) === target,
+    ) || null
+  );
+}
 
 const EMPTY_EVIDENCE_FORM = {
   evidence_type: 'ATOMIC',
@@ -227,8 +251,8 @@ export default function App() {
     confirm_password: '',
   });
 
-  // Main section switcher ('home' | 'investigations' | 'users') — defaults to top-level Homepage
-  const [mainView, setMainView] = useState('home');
+  // Main section switcher ('home' | 'investigations' | 'users') — initialized from current URL
+  const [mainView, setMainView] = useState(() => parseLocationRoute().view);
 
   // Investigation Data State
   const [projects, setProjects] = useState([]);
@@ -249,6 +273,9 @@ export default function App() {
 
   // Sidebar filter & visibility toggle
   const [sidebarFilter, setSidebarFilter] = useState('open');
+  const [sidebarCreOnly, setSidebarCreOnly] = useState(false);
+  const [copiedLink, setCopiedLink] = useState(false);
+  const [togglingCre, setTogglingCre] = useState(false);
   const [showSidebar, setShowSidebar] = useState(() => {
     try {
       const stored = localStorage.getItem('incident_reporter_show_sidebar');
@@ -393,7 +420,8 @@ export default function App() {
     }
   });
 
-  const loadProjects = useEventCallback(async (selectId = null, clearSelection = false) => {
+  const loadProjects = useEventCallback(async (selectRef = null, clearSelection = false, opts = {}) => {
+    const { fromUrl = false, syncUrl = false } = opts;
     try {
       setLoading(true);
       loadCustomers();
@@ -402,20 +430,45 @@ export default function App() {
       const openUnlocked = list.filter((p) => p.status !== 'ARCHIVED' && !p.is_locked);
       const nonArchived = list.filter((p) => p.status !== 'ARCHIVED');
       const defaultFirst = openUnlocked[0] || nonArchived[0] || list[0];
-      const candidateId = clearSelection
-        ? selectId || (defaultFirst && defaultFirst.id)
-        : selectId || selectedProjectId || (defaultFirst && defaultFirst.id);
 
-      const existsInList = candidateId && list.some((p) => p.id === candidateId);
-      const finalTargetId = existsInList ? candidateId : defaultFirst && defaultFirst.id;
+      if (fromUrl && selectRef) {
+        const matched = findProjectByRef(list, selectRef);
+        try {
+          const detail = await api.getProject(matched ? matched.id : selectRef);
+          setSelectedProjectId(detail.id);
+          setActiveProject(detail);
+          syncBrowserUrl(buildInvestigationPath(detail), { replace: true });
+          if (detail.status === 'ARCHIVED' || detail.is_locked) {
+            setSidebarFilter('all');
+            setSidebarCreOnly(false);
+          }
+        } catch {
+          setSelectedProjectId(null);
+          setActiveProject(null);
+          setErrorMsg(`Investigation "${selectRef}" was not found.`);
+        }
+        return;
+      }
 
-      if (finalTargetId) {
-        const detail = await api.getProject(finalTargetId);
+      const candidateRef = clearSelection
+        ? selectRef || (defaultFirst && defaultFirst.id)
+        : selectRef || selectedProjectId || (defaultFirst && defaultFirst.id);
+
+      const matched = findProjectByRef(list, candidateRef) || defaultFirst;
+
+      if (matched) {
+        const detail = await api.getProject(matched.id);
         setSelectedProjectId(detail.id);
         setActiveProject(detail);
+        if (syncUrl) {
+          syncBrowserUrl(buildInvestigationPath(detail), { replace: true });
+        }
       } else {
         setSelectedProjectId(null);
         setActiveProject(null);
+        if (syncUrl) {
+          syncBrowserUrl('/investigations', { replace: true });
+        }
       }
     } catch (err) {
       handleApiError(err, 'Failed to load investigations');
@@ -462,16 +515,29 @@ export default function App() {
 
   useEffect(() => {
     if (authUserId) {
-      loadProjects(null, true);
+      const route = parseLocationRoute();
+      if (route.view === 'investigations' && route.investigationRef) {
+        setMainView('investigations');
+        setActiveTab('overview');
+        loadProjects(route.investigationRef, true, { fromUrl: true });
+      } else if (route.view === 'users' && canManageUsers) {
+        setMainView('users');
+        loadProjects(null, true, { syncUrl: false });
+      } else if (route.view === 'investigations') {
+        setMainView('investigations');
+        loadProjects(null, true, { syncUrl: true });
+      } else {
+        setMainView('home');
+        loadProjects(null, true, { syncUrl: false });
+      }
       loadAnalystDirectory();
     } else {
       setProjects([]);
       setSelectedProjectId(null);
       setActiveProject(null);
       setManagedUsers([]);
-      setMainView('home');
     }
-  }, [authUserId, loadProjects, loadAnalystDirectory]);
+  }, [authUserId, canManageUsers, loadProjects, loadAnalystDirectory]);
 
   useEffect(() => {
     if (authUser && mainView === 'users' && canManageUsers) {
@@ -487,7 +553,10 @@ export default function App() {
     try {
       const res = await api.login(loginUsername.trim(), loginPassword);
       setLoginPassword('');
-      setMainView('home');
+      const route = parseLocationRoute();
+      if (!(route.view === 'investigations' && route.investigationRef)) {
+        setMainView(route.view === 'users' ? 'users' : route.view === 'investigations' ? 'investigations' : 'home');
+      }
       setAuthUser(res.user);
       setNeedsInitialSetup(false);
     } catch (err) {
@@ -522,7 +591,10 @@ export default function App() {
         confirm_password: '',
       });
       setNeedsInitialSetup(false);
-      setMainView('home');
+      const route = parseLocationRoute();
+      if (!(route.view === 'investigations' && route.investigationRef)) {
+        setMainView('home');
+      }
       setAuthUser(res.user);
       notifySuccess('Initial Super Admin account created.');
     } catch (err) {
@@ -540,6 +612,8 @@ export default function App() {
       // Clear local session regardless
     }
     setAuthUser(null);
+    setMainView('home');
+    syncBrowserUrl('/', { replace: true });
     setErrorMsg('');
     setSuccessMsg('');
     const statusData = await api.getAuthStatus().catch(() => null);
@@ -646,30 +720,98 @@ export default function App() {
   };
 
   // --- Investigation Handlers ---
-  const handleSelectProject = useEventCallback(async (id) => {
+  const handleSelectProject = useEventCallback(async (idOrRef, { pushUrl = true } = {}) => {
     try {
       setLoading(true);
       setShowHeaderStatusPicker(false);
-      if (selectedProjectId !== id) {
+      setCopiedLink(false);
+      const detail = await api.getProject(idOrRef);
+      if (selectedProjectId !== detail.id) {
         setDetailEvidenceId(null);
       }
-      const detail = await api.getProject(id);
       setSelectedProjectId(detail.id);
       setActiveProject(detail);
+      if (pushUrl) {
+        syncBrowserUrl(buildInvestigationPath(detail));
+      }
       const list = await api.listProjects().catch(() => null);
       if (list) setProjects(list);
     } catch (err) {
-      handleApiError(err, `Could not load investigation #${id}`);
+      handleApiError(err, `Could not load investigation "${idOrRef}"`);
     } finally {
       setLoading(false);
     }
   });
 
-  const handleOpenInvestigationFromHome = useEventCallback(async (id) => {
+  const handleOpenInvestigationFromHome = useEventCallback(async (idOrRef) => {
     setMainView('investigations');
     setActiveTab('overview');
-    await handleSelectProject(id);
+    await handleSelectProject(idOrRef, { pushUrl: true });
   });
+
+  const navigateToView = useEventCallback((targetView) => {
+    if (targetView === 'home') {
+      setMainView('home');
+      syncBrowserUrl('/');
+    } else if (targetView === 'users') {
+      setMainView('users');
+      syncBrowserUrl('/users');
+    } else if (targetView === 'investigations') {
+      setMainView('investigations');
+      syncBrowserUrl(activeProject ? buildInvestigationPath(activeProject) : '/investigations');
+    }
+  });
+
+  useEffect(() => {
+    if (!authUserId) return;
+    const onPopState = () => {
+      const route = parseLocationRoute();
+      if (route.view === 'investigations' && route.investigationRef) {
+        setMainView('investigations');
+        setActiveTab('overview');
+        handleSelectProject(route.investigationRef, { pushUrl: false });
+      } else if (route.view === 'users' && canManageUsers) {
+        setMainView('users');
+      } else if (route.view === 'investigations') {
+        setMainView('investigations');
+      } else {
+        setMainView('home');
+      }
+    };
+    window.addEventListener('popstate', onPopState);
+    return () => window.removeEventListener('popstate', onPopState);
+  }, [authUserId, canManageUsers, handleSelectProject]);
+
+  const handleToggleCustomerReported = async () => {
+    if (!activeProject || !canModifyActiveProject || togglingCre) return;
+    try {
+      setTogglingCre(true);
+      const nextVal = !Boolean(activeProject.is_customer_reported);
+      const updated = await api.updateProject(activeProject.id, {
+        is_customer_reported: nextVal,
+      });
+      setActiveProject(updated);
+      setProjects((prev) => prev.map((p) => (p.id === updated.id ? updated : p)));
+      notifySuccess(
+        updated.is_customer_reported
+          ? 'Flagged as Customer Reported Event (CRE).'
+          : 'Removed Customer Reported Event (CRE) flag.',
+      );
+    } catch (err) {
+      handleApiError(err, 'Failed to update Customer Reported Event (CRE) flag');
+    } finally {
+      setTogglingCre(false);
+    }
+  };
+
+  const handleCopyInvestigationLink = async () => {
+    if (!activeProject) return;
+    const url = buildInvestigationUrl(activeProject);
+    await copyTextToClipboard(url).catch(() => {});
+    setCopiedLink(true);
+    setTimeout(() => setCopiedLink(false), 2000);
+    notifySuccess(`Direct link copied: ${url}`);
+  };
 
   const handleToggleProjectLock = async () => {
     if (!activeProject || !canLockProjects) return;
@@ -695,7 +837,7 @@ export default function App() {
       const deletedTitle = activeProject.title || `#${activeProject.id}`;
       await api.deleteProject(activeProject.id);
       setShowDeleteProjectModal(false);
-      await loadProjects(null, true);
+      await loadProjects(null, true, { syncUrl: mainView === 'investigations' });
       notifySuccess(`Deleted investigation "${deletedTitle}".`);
     } catch (err) {
       setShowDeleteProjectModal(false);
@@ -806,6 +948,7 @@ export default function App() {
       external_research_link: '',
       external_research_summary: '',
       status: activeProject.status || 'INVESTIGATING',
+      is_customer_reported: Boolean(activeProject.is_customer_reported),
       lead_analyst_user: activeProject.lead_analyst_user || '',
       lead_analyst: activeProject.lead_analyst || currentAnalystName,
     });
@@ -818,6 +961,7 @@ export default function App() {
         ...projectForm,
         customer: projectForm.customer || null,
         lead_analyst_user: projectForm.lead_analyst_user || null,
+        is_customer_reported: Boolean(projectForm.is_customer_reported),
       };
       if (!payload.customer && customers.length > 0) {
         payload.customer = customers[0].id;
@@ -829,8 +973,10 @@ export default function App() {
         notifySuccess('Investigation overview updated.');
       } else {
         const created = await api.createProject(payload);
-        await loadProjects(created.id);
         setMainView('investigations');
+        setActiveTab('overview');
+        syncBrowserUrl(buildInvestigationPath(created));
+        await loadProjects(created.id, false, { syncUrl: true });
         notifySuccess(`Created investigation "${created.title || '#' + created.id}".`);
       }
       setShowProjectModal(false);
@@ -1265,7 +1411,7 @@ export default function App() {
     );
   }
 
-  // Sidebar projects filtering by status, all, open, closed, or locked:
+  // Sidebar projects filtering by status, all, open, closed, locked, or CRE (+ combinable CRE toggle):
   const openCount = projects.filter((p) => p.status !== 'ARCHIVED' && !p.is_locked).length;
   const lockedCount = projects.filter((p) => Boolean(p.is_locked)).length;
   const archivedCount = projects.filter((p) => p.status === 'ARCHIVED').length;
@@ -1273,8 +1419,9 @@ export default function App() {
   const investigatingCount = projects.filter((p) => p.status === 'INVESTIGATING').length;
   const awaitingCount = projects.filter((p) => p.status === 'AWAITING_CUSTOMER').length;
   const containedCount = projects.filter((p) => p.status === 'CONTAINED').length;
+  const creCount = projects.filter((p) => Boolean(p.is_customer_reported)).length;
 
-  const visibleSidebarProjects = projects.filter((p) => {
+  const sidebarBucketProjects = projects.filter((p) => {
     switch (sidebarFilter) {
       case 'all':
         return true;
@@ -1292,11 +1439,18 @@ export default function App() {
         return p.status === 'ARCHIVED';
       case 'locked':
         return Boolean(p.is_locked);
+      case 'cre':
+        return Boolean(p.is_customer_reported);
       case 'open':
       default:
         return p.status !== 'ARCHIVED' && !p.is_locked;
     }
   });
+
+  const sidebarBucketCreCount = sidebarBucketProjects.filter((p) => Boolean(p.is_customer_reported)).length;
+  const visibleSidebarProjects = sidebarCreOnly
+    ? sidebarBucketProjects.filter((p) => Boolean(p.is_customer_reported))
+    : sidebarBucketProjects;
 
   const userInitials = (() => {
     const src = currentAnalystName || '?';
@@ -1414,7 +1568,7 @@ export default function App() {
           <div className="d-flex align-items-center gap-3 flex-wrap">
             <Navbar.Brand
               role="button"
-              onClick={() => setMainView('home')}
+              onClick={() => navigateToView('home')}
               className="fw-semibold text-white me-1"
               style={{ cursor: 'pointer' }}
             >
@@ -1426,7 +1580,7 @@ export default function App() {
                 size="sm"
                 className={mainView === 'home' ? 'btn-lb-primary' : ''}
                 variant={mainView === 'home' ? undefined : 'outline-secondary'}
-                onClick={() => setMainView('home')}
+                onClick={() => navigateToView('home')}
               >
                 <Home size={14} className="me-1" />
                 Home
@@ -1435,7 +1589,7 @@ export default function App() {
                 size="sm"
                 className={mainView === 'investigations' ? 'btn-lb-primary' : ''}
                 variant={mainView === 'investigations' ? undefined : 'outline-secondary'}
-                onClick={() => setMainView('investigations')}
+                onClick={() => navigateToView('investigations')}
               >
                 <FolderOpen size={14} className="me-1" />
                 Investigations
@@ -1453,7 +1607,7 @@ export default function App() {
                   size="sm"
                   className={mainView === 'users' ? 'btn-lb-primary' : ''}
                   variant={mainView === 'users' ? undefined : 'outline-secondary'}
-                  onClick={() => setMainView('users')}
+                  onClick={() => navigateToView('users')}
                 >
                   <Users size={14} className="me-1" />
                   User Account Management
@@ -1571,7 +1725,7 @@ export default function App() {
                       className="soc-dropdown-item"
                       onClick={() => {
                         setShowUserDropdown(false);
-                        setMainView('users');
+                        navigateToView('users');
                       }}
                     >
                       <Users size={15} className="text-lb-cyan" />
@@ -1792,7 +1946,7 @@ export default function App() {
                         <PanelLeftClose size={15} />
                       </button>
                     </div>
-                  <div className="mt-2 pt-1 border-top border-secondary">
+                  <div className="mt-2 pt-1 border-top border-secondary d-flex flex-column gap-2">
                     <Form.Select
                       size="sm"
                       value={sidebarFilter}
@@ -1808,7 +1962,28 @@ export default function App() {
                       <option value="CONTAINED">Contained ({containedCount})</option>
                       <option value="archived">Closed ({archivedCount})</option>
                       <option value="locked">Locked ({lockedCount})</option>
+                      <option value="cre">Customer Reported (CRE) ({creCount})</option>
                     </Form.Select>
+                    <Form.Check
+                      type="switch"
+                      id="sidebar-cre-only"
+                      className="small text-secondary mb-0"
+                      checked={sidebarCreOnly || sidebarFilter === 'cre'}
+                      onChange={(e) => {
+                        if (sidebarFilter === 'cre' && !e.target.checked) {
+                          setSidebarFilter('open');
+                          setSidebarCreOnly(false);
+                        } else {
+                          setSidebarCreOnly(e.target.checked);
+                        }
+                      }}
+                      label={
+                        <span className="d-inline-flex align-items-center gap-1" style={{ fontSize: '0.78rem' }}>
+                          <Flag size={11} className="text-light" />
+                          CRE Only ({sidebarBucketCreCount})
+                        </span>
+                      }
+                    />
                   </div>
                 </Card.Header>
                 <Card.Body className="p-2">
@@ -1879,6 +2054,17 @@ export default function App() {
                               >
                                 {STATUS_LABELS[p.status] || p.status}
                               </Badge>
+                              {p.is_customer_reported && (
+                                <Badge
+                                  bg="dark"
+                                  className="badge-cre d-inline-flex align-items-center gap-1 fw-semibold"
+                                  style={{ fontSize: '0.66rem' }}
+                                  title="Customer Reported Event (CRE)"
+                                >
+                                  <Flag size={10} />
+                                  CRE
+                                </Badge>
+                              )}
                               {p.is_locked && (
                                 <Badge
                                   bg="warning"
@@ -1975,6 +2161,16 @@ export default function App() {
                         <h4 className="mb-0 text-white fw-semibold">
                           {activeProject.title || `Investigation ${activeProject.investigation_id || '#' + activeProject.id}`}
                         </h4>
+                        {activeProject.is_customer_reported && (
+                          <Badge
+                            bg="dark"
+                            className="badge-cre d-inline-flex align-items-center gap-1 fw-semibold"
+                            title="Customer Reported Event (CRE)"
+                          >
+                            <Flag size={12} />
+                            Customer Reported (CRE)
+                          </Badge>
+                        )}
                         {isProjectLocked && (
                           <Badge bg="warning" text="dark" className="d-inline-flex align-items-center gap-1">
                             <Lock size={12} />
@@ -1983,8 +2179,39 @@ export default function App() {
                         )}
                       </div>
 
-                      {/* Status Selection Dropdown (Right-Justified on the same line as Title) */}
-                      <div>
+                      {/* Quick CRE Toggle, Copy Link, and Status Selection Dropdown */}
+                      <div className="d-flex flex-wrap align-items-center gap-2">
+                        {canModifyActiveProject && (
+                          <button
+                            type="button"
+                            disabled={togglingCre}
+                            onClick={handleToggleCustomerReported}
+                            className={`btn btn-sm py-1 px-2 d-inline-flex align-items-center gap-1 btn-cre-toggle ${
+                              activeProject.is_customer_reported ? 'active' : ''
+                            }`}
+                            style={{ fontSize: '0.8rem' }}
+                            title={
+                              activeProject.is_customer_reported
+                                ? 'Click to remove Customer Reported Event (CRE) flag'
+                                : 'Click to flag as Customer Reported Event (CRE)'
+                            }
+                          >
+                            <Flag size={13} />
+                            <span>{activeProject.is_customer_reported ? 'CRE: Yes' : 'CRE: No'}</span>
+                          </button>
+                        )}
+
+                        <button
+                          type="button"
+                          onClick={handleCopyInvestigationLink}
+                          className="btn btn-sm btn-outline-info py-1 px-2 d-inline-flex align-items-center gap-1"
+                          style={{ fontSize: '0.8rem' }}
+                          title={`Copy direct URL (${buildInvestigationUrl(activeProject)})`}
+                        >
+                          {copiedLink ? <Check size={13} className="text-lb-lime" /> : <Link2 size={13} />}
+                          <span>{copiedLink ? 'Link Copied' : 'Copy Link'}</span>
+                        </button>
+
                         {canModifyActiveProject ? (
                           <div className="position-relative d-inline-block" ref={headerStatusPickerRef}>
                             <button
@@ -2305,6 +2532,16 @@ export default function App() {
 
                       {/* Action Plan, Related Escalated Incidents & Key Customer Contacts */}
                       <ProjectOverviewExtras
+                        activeProject={activeProject}
+                        canModifyActiveProject={canModifyActiveProject}
+                        currentAnalystName={currentAnalystName}
+                        onProjectMutated={handleSelectProject}
+                        onNotifySuccess={notifySuccess}
+                        onApiError={handleApiError}
+                      />
+
+                      {/* Lessons Learned Table */}
+                      <LessonsLearnedSection
                         activeProject={activeProject}
                         canModifyActiveProject={canModifyActiveProject}
                         currentAnalystName={currentAnalystName}
@@ -2987,6 +3224,51 @@ export default function App() {
                               </Col>
                             </Row>
                           </div>
+
+                          {/* 5. Lessons Learned Table (Bottom of Report when recorded or CRE) */}
+                          {((activeProject.lessons_learned && activeProject.lessons_learned.length > 0) ||
+                            activeProject.is_customer_reported) && (
+                            <div className="mt-4">
+                              <h6 className="text-lb-cyan fw-semibold mb-3">Lessons Learned</h6>
+                              <Table bordered responsive size="sm" variant="dark" className="mb-0">
+                                <thead>
+                                  <tr>
+                                    <th className="text-lb-cyan">Issue Identified</th>
+                                    <th className="text-lb-cyan">Detailed Description</th>
+                                    <th className="text-lb-cyan">Solution / Remediation</th>
+                                    <th className="text-lb-cyan">Action By</th>
+                                  </tr>
+                                </thead>
+                                <tbody>
+                                  {!activeProject.lessons_learned ||
+                                  activeProject.lessons_learned.length === 0 ? (
+                                    <tr>
+                                      <td colSpan={4} className="text-secondary">
+                                        None recorded
+                                      </td>
+                                    </tr>
+                                  ) : (
+                                    activeProject.lessons_learned.map((lesson) => (
+                                      <tr key={lesson.id}>
+                                        <td className="pre-wrap-text">
+                                          {lesson.issue_identified || '—'}
+                                        </td>
+                                        <td className="pre-wrap-text">
+                                          {lesson.detailed_description || '—'}
+                                        </td>
+                                        <td className="pre-wrap-text">
+                                          {lesson.solution_remediation || '—'}
+                                        </td>
+                                        <td className="pre-wrap-text">
+                                          {lesson.action_owner || '—'}
+                                        </td>
+                                      </tr>
+                                    ))
+                                  )}
+                                </tbody>
+                              </Table>
+                            </div>
+                          )}
                         </Card.Body>
                       </Card>
                     </div>
@@ -3348,6 +3630,32 @@ export default function App() {
                       }
                     />
                   </Form.Group>
+                </Col>
+
+                <Col xs={12}>
+                  <div className="p-2 rounded border border-secondary bg-dark d-flex flex-wrap align-items-center justify-content-between gap-2">
+                    <Form.Check
+                      type="switch"
+                      id="investigation-cre-switch"
+                      className="mb-0 text-light fw-semibold"
+                      checked={Boolean(projectForm.is_customer_reported)}
+                      onChange={(e) =>
+                        setProjectForm({
+                          ...projectForm,
+                          is_customer_reported: e.target.checked,
+                        })
+                      }
+                      label={
+                        <span className="d-inline-flex align-items-center gap-2">
+                          <Flag size={14} className="text-light" />
+                          Customer Reported Event (CRE)
+                        </span>
+                      }
+                    />
+                    <span className="small text-secondary">
+                      Flag this investigation as initiated from a customer report.
+                    </span>
+                  </div>
                 </Col>
               </Row>
             </div>

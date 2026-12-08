@@ -152,7 +152,7 @@ All investigation endpoints accept human-usable **Investigation IDs in format `I
 
 | Method | Endpoint | Description |
 | :--- | :--- | :--- |
-| `GET` | `/api/investigations/` | List investigations. Filter by `?status=OPEN`, `?customer=SCAD-01`, `?is_locked=true`. |
+| `GET` | `/api/investigations/` | List investigations. Filter by `?status=OPEN`, `?customer=SCAD-01`, `?is_locked=true`, `?is_customer_reported=true` (alias `?cre=true`). |
 | `POST` | `/api/investigations/` | Create investigation. Accepts `"customer": "SCAD-01"`. Returns assigned `investigation_id` (`INV######`). |
 | `GET` | `/api/investigations/{INV123456}/` | Retrieve investigation detail using its `INV######` ID. |
 | `PATCH` | `/api/investigations/{INV123456}/` | Update investigation metadata, overview, status, or action plans (unlocked only). |
@@ -170,6 +170,7 @@ All investigation endpoints accept human-usable **Investigation IDs in format `I
   "customer": "SCAD-01",
   "title": "Operation Mistborn: Steel Ministry Perimeter Breach",
   "status": "INVESTIGATING",
+  "is_customer_reported": false,
   "ticket_id": "INC-2026-8801",
   "ticket_link": "https://jira.internal.corp/browse/INC-2026-8801",
   "lead_analyst": "Vin of Luthadel",
@@ -444,6 +445,21 @@ curl -X POST http://127.0.0.1:8000/api/external-research/ \
     "investigation": 12,
     "link": "https://attack.mitre.org/groups/G0016/",
     "notes": "Apt29 / Cozy Bear infrastructure profile and TTP mappings."
+  }'
+```
+
+### 8.3 Lessons Learned (`/api/lessons-learned/`)
+Stores structured post-incident / CRE Lessons Learned table entries (`GET`, `POST`, `PATCH`, `DELETE`, nested in investigation responses as `lessons_learned` and included in `.odt` and `.md` reports):
+```bash
+curl -X POST http://127.0.0.1:8000/api/lessons-learned/ \
+  -H "Authorization: Token <TOKEN>" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "investigation": "INV123456",
+    "issue_identified": "Missing MFA on legacy VPN portal",
+    "detailed_description": "Attacker leveraged reused credentials on legacy VPN group.",
+    "solution_remediation": "Enforce FIDO2 hardware MFA and retire legacy tunnel group.",
+    "action_owner": "Customer IT & SOC"
   }'
 ```
 

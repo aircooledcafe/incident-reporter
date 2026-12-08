@@ -1780,5 +1780,284 @@ class IncidentReporterTests(TestCase):
             md_body = zf.read(md_files[0]).decode("utf-8")
             self.assertIn("\\|", md_body)
 
+    def test_customer_reported_event_flag_filtering_and_direct_lookup(self):
+        cust = Customer.objects.create(name="CRE Verification Corp", customer_id="CRE-CORP")
+
+        # 1. Default creation sets is_customer_reported=False; explicit True persists across API & manifest
+        self.client.force_authenticate(user=self.analyst_user)
+        default_res = self.client.post(
+            "/api/investigations/",
+            {"customer": "CRE-CORP", "title": "SOC Alert Case", "status": "OPEN"},
+            format="json",
+        )
+        self.assertEqual(default_res.status_code, 201)
+        default_inv = default_res.json()
+        self.assertFalse(default_inv["is_customer_reported"])
+
+        cre_res = self.client.post(
+            "/api/investigations/",
+            {
+                "customer": "CRE-CORP",
+                "title": "Customer Phishing Report",
+                "status": "INVESTIGATING",
+                "is_customer_reported": True,
+            },
+            format="json",
+        )
+        self.assertEqual(cre_res.status_code, 201)
+        cre_inv = cre_res.json()
+        self.assertTrue(cre_inv["is_customer_reported"])
+
+        cre_obj = Investigation.objects.get(pk=cre_inv["id"])
+        manifest_path = Path(cre_obj.artifact_folder_absolute_path) / "archive_manifest.json"
+        self.assertTrue(manifest_path.exists())
+        manifest_data = json.loads(manifest_path.read_text(encoding="utf-8"))
+        self.assertTrue(manifest_data["is_customer_reported"])
+
+        # 2. Analyst can toggle is_customer_reported; Executive cannot; Locked rejects edits
+        default_code = default_inv["investigation_id"]
+        patch_res = self.client.patch(
+            f"/api/investigations/{default_code}/",
+            {"is_customer_reported": True},
+            format="json",
+        )
+        self.assertEqual(patch_res.status_code, 200)
+        self.assertTrue(patch_res.json()["is_customer_reported"])
+
+        # Revert back to False so filters test distinct CRE vs non-CRE records
+        revert_res = self.client.patch(
+            f"/api/investigations/{default_code}/",
+            {"is_customer_reported": False},
+            format="json",
+        )
+        self.assertEqual(revert_res.status_code, 200)
+        self.assertFalse(revert_res.json()["is_customer_reported"])
+
+        self.client.force_authenticate(user=self.exec_user)
+        exec_patch = self.client.patch(
+            f"/api/investigations/{default_code}/",
+            {"is_customer_reported": True},
+            format="json",
+        )
+        self.assertEqual(exec_patch.status_code, 403)
+
+        self.client.force_authenticate(user=self.admin_user)
+        cre_code = cre_inv["investigation_id"]
+        self.assertEqual(self.client.post(f"/api/investigations/{cre_code}/lock/").status_code, 200)
+
+        self.client.force_authenticate(user=self.analyst_user)
+        locked_patch = self.client.patch(
+            f"/api/investigations/{cre_code}/",
+            {"is_customer_reported": False},
+            format="json",
+        )
+        self.assertEqual(locked_patch.status_code, 403)
+
+        # 3. Query-parameter filtering for CRE, status + CRE, is_locked, and malformed input
+        cre_true_res = self.client.get("/api/investigations/?is_customer_reported=true")
+        self.assertEqual(cre_true_res.status_code, 200)
+        self.assertEqual([i["investigation_id"] for i in cre_true_res.json()], [cre_code])
+
+        cre_alias_true = self.client.get("/api/investigations/?cre=true")
+        self.assertEqual(cre_alias_true.status_code, 200)
+        self.assertEqual([i["investigation_id"] for i in cre_alias_true.json()], [cre_code])
+
+        cre_false_res = self.client.get("/api/investigations/?is_customer_reported=false")
+        self.assertEqual(cre_false_res.status_code, 200)
+        self.assertEqual([i["investigation_id"] for i in cre_false_res.json()], [default_code])
+
+        combo_res = self.client.get("/api/investigations/?status=INVESTIGATING&cre=true")
+        self.assertEqual(combo_res.status_code, 200)
+        self.assertEqual([i["investigation_id"] for i in combo_res.json()], [cre_code])
+
+        combo_empty = self.client.get("/api/investigations/?status=OPEN&cre=true")
+        self.assertEqual(combo_empty.status_code, 200)
+        self.assertEqual(combo_empty.json(), [])
+
+        locked_true = self.client.get("/api/investigations/?is_locked=true")
+        self.assertEqual(locked_true.status_code, 200)
+        self.assertEqual([i["investigation_id"] for i in locked_true.json()], [cre_code])
+
+        locked_false = self.client.get("/api/investigations/?is_locked=false")
+        self.assertEqual(locked_false.status_code, 200)
+        self.assertEqual([i["investigation_id"] for i in locked_false.json()], [default_code])
+
+        invalid_filter = self.client.get("/api/investigations/?cre=notabool&is_locked=maybe")
+        self.assertEqual(invalid_filter.status_code, 200)
+        self.assertEqual(len(invalid_filter.json()), 2)
+
+        # 4. Direct case-insensitive INV###### lookup and 404 on unknown ID
+        direct_ok = self.client.get(f"/api/investigations/{cre_code.lower()}/")
+        self.assertEqual(direct_ok.status_code, 200)
+        self.assertEqual(direct_ok.json()["investigation_id"], cre_code)
+
+        direct_missing = self.client.get("/api/investigations/INV999999/")
+        self.assertEqual(direct_missing.status_code, 404)
+
+    def test_lessons_learned_crud_permissions_manifest_and_reports(self):
+        cust = Customer.objects.create(name="Lessons Learned Corp", customer_id="LL-CORP")
+        self.client.force_authenticate(user=self.analyst_user)
+
+        inv_cre = self.client.post(
+            "/api/investigations/",
+            {
+                "customer": "LL-CORP",
+                "title": "Customer Reported SSO Compromise",
+                "status": "INVESTIGATING",
+                "is_customer_reported": True,
+            },
+            format="json",
+        ).json()
+        cre_code = inv_cre["investigation_id"]
+
+        inv_non_cre = self.client.post(
+            "/api/investigations/",
+            {
+                "customer": "LL-CORP",
+                "title": "Internal Telemetry Alert",
+                "status": "OPEN",
+                "is_customer_reported": False,
+            },
+            format="json",
+        ).json()
+        non_cre_code = inv_non_cre["investigation_id"]
+
+        # Empty CRE report should still render Lessons Learned section with "None recorded"
+        empty_cre_md = self.client.get(f"/api/investigations/{cre_code}/report_md/").content.decode("utf-8")
+        self.assertIn("## Lessons Learned", empty_cre_md)
+        self.assertIn("| None recorded | — | — | — |", empty_cre_md)
+        empty_cre_odt = self.client.get(f"/api/investigations/{cre_code}/report_odt/")
+        self.assertEqual(empty_cre_odt.status_code, 200)
+        with zipfile.ZipFile(io.BytesIO(empty_cre_odt.content), "r") as zf:
+            xml = zf.read("content.xml").decode("utf-8")
+            self.assertIn("LessonsLearnedTable", xml)
+
+        # Non-CRE with 0 lessons learned omits Lessons Learned section
+        non_cre_md = self.client.get(f"/api/investigations/{non_cre_code}/report_md/").content.decode("utf-8")
+        self.assertNotIn("## Lessons Learned", non_cre_md)
+
+        # Validation rejects completely blank payload
+        blank_res = self.client.post(
+            "/api/lessons-learned/",
+            {
+                "investigation": cre_code,
+                "issue_identified": "   ",
+                "detailed_description": "",
+                "solution_remediation": "",
+                "action_owner": "",
+            },
+            format="json",
+        )
+        self.assertEqual(blank_res.status_code, 400)
+
+        # Create lesson learned referencing INV######
+        create_res = self.client.post(
+            "/api/lessons-learned/",
+            {
+                "investigation": cre_code,
+                "issue_identified": "Missing MFA | Legacy VPN",
+                "detailed_description": "Customer reported unauthorized logins from unmonitored VPN profile.",
+                "solution_remediation": "Enforce FIDO2 hardware MFA\nDisable legacy tunnel group",
+                "action_owner": "Customer IT & SOC",
+            },
+            format="json",
+        )
+        self.assertEqual(create_res.status_code, 201)
+        lesson = create_res.json()
+        lesson_id = lesson["id"]
+        self.assertEqual(lesson["investigation_id"], cre_code)
+
+        # Verify nested in Investigation detail and archive_manifest.json
+        inv_detail = self.client.get(f"/api/investigations/{cre_code}/").json()
+        self.assertEqual(len(inv_detail["lessons_learned"]), 1)
+        self.assertEqual(inv_detail["lessons_learned"][0]["issue_identified"], "Missing MFA | Legacy VPN")
+
+        cre_obj = Investigation.objects.get(pk=inv_cre["id"])
+        manifest_path = Path(cre_obj.artifact_folder_absolute_path) / "archive_manifest.json"
+        manifest_data = json.loads(manifest_path.read_text(encoding="utf-8"))
+        self.assertEqual(len(manifest_data["lessons_learned"]), 1)
+        self.assertEqual(manifest_data["lessons_learned"][0]["action_owner"], "Customer IT & SOC")
+
+        # Update (PATCH) lesson learned
+        patch_res = self.client.patch(
+            f"/api/lessons-learned/{lesson_id}/",
+            {"action_owner": "Us (SOC)"},
+            format="json",
+        )
+        self.assertEqual(patch_res.status_code, 200)
+        self.assertEqual(patch_res.json()["action_owner"], "Us (SOC)")
+
+        # Reports include Lessons Learned table & escape pipes in Markdown + populate ODT XML
+        md_body = self.client.get(f"/api/investigations/{cre_code}/report_md/").content.decode("utf-8")
+        self.assertIn("## Lessons Learned", md_body)
+        self.assertIn("Issue Identified | Detailed Description | Solution / Remediation | Action By", md_body)
+        self.assertIn("Missing MFA \\| Legacy VPN", md_body)
+        self.assertIn("Us (SOC)", md_body)
+
+        odt_res = self.client.get(f"/api/investigations/{cre_code}/report_odt/")
+        self.assertEqual(odt_res.status_code, 200)
+        with zipfile.ZipFile(io.BytesIO(odt_res.content), "r") as zf:
+            xml = zf.read("content.xml").decode("utf-8")
+            self.assertIn("LessonsLearnedTable", xml)
+            self.assertIn("Missing MFA | Legacy VPN", xml)
+            self.assertIn("Disable legacy tunnel group", xml)
+            self.assertIn("Us (SOC)", xml)
+
+        # Executive can GET lessons learned, but receives 403 on POST/PATCH/DELETE
+        self.client.force_authenticate(user=self.exec_user)
+        self.assertEqual(
+            self.client.get(f"/api/lessons-learned/?investigation={cre_code}").status_code,
+            200,
+        )
+        self.assertEqual(
+            self.client.post(
+                "/api/lessons-learned/",
+                {"investigation": cre_code, "issue_identified": "Exec attempt"},
+                format="json",
+            ).status_code,
+            403,
+        )
+        self.assertEqual(
+            self.client.patch(
+                f"/api/lessons-learned/{lesson_id}/",
+                {"action_owner": "Exec"},
+                format="json",
+            ).status_code,
+            403,
+        )
+        self.assertEqual(self.client.delete(f"/api/lessons-learned/{lesson_id}/").status_code, 403)
+
+        # Locked investigation rejects POST/PATCH/DELETE
+        self.client.force_authenticate(user=self.admin_user)
+        self.assertEqual(self.client.post(f"/api/investigations/{cre_code}/lock/").status_code, 200)
+        self.client.force_authenticate(user=self.analyst_user)
+        self.assertEqual(
+            self.client.post(
+                "/api/lessons-learned/",
+                {"investigation": cre_code, "issue_identified": "Locked attempt"},
+                format="json",
+            ).status_code,
+            403,
+        )
+        self.assertEqual(
+            self.client.patch(
+                f"/api/lessons-learned/{lesson_id}/",
+                {"action_owner": "Locked"},
+                format="json",
+            ).status_code,
+            403,
+        )
+        self.assertEqual(self.client.delete(f"/api/lessons-learned/{lesson_id}/").status_code, 403)
+
+        # Unlock and DELETE cleans up record & archive_manifest.json
+        self.client.force_authenticate(user=self.admin_user)
+        self.assertEqual(self.client.post(f"/api/investigations/{cre_code}/unlock/").status_code, 200)
+        self.client.force_authenticate(user=self.analyst_user)
+        self.assertEqual(self.client.delete(f"/api/lessons-learned/{lesson_id}/").status_code, 204)
+        manifest_after = json.loads(manifest_path.read_text(encoding="utf-8"))
+        self.assertEqual(manifest_after["lessons_learned"], [])
+
+
+
 
 

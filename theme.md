@@ -85,6 +85,12 @@ Defined in [`frontend/src/App.css`](frontend/src/App.css):
 | `ANALYST` | `bg-info text-dark` | Cyan / Sky Blue (`#0dcaf0`) |
 | `EXECUTIVE` | `bg-secondary text-light` | Muted Slate (`#6c757d`) |
 
+### Investigation Flag Badges
+| Flag | Badge Classes / Styling | Visual Appearance |
+|---|---|---|
+| Customer Reported Event (`CRE`) | `.badge-cre` | Translucent violet background (`rgba(168, 85, 247, 0.2)`), border `#c084fc`, light lavender text (`#e9d5ff`) |
+| Locked (`is_locked`) | `bg-warning text-dark` | Amber warning badge with dark text |
+
 ### Escalation Contact Tiers
 | Tier | Badge Style | Meaning |
 |---|---|---|

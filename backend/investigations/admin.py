@@ -12,6 +12,7 @@ from .models import (
     UserProfile,
     RelatedIncident,
     ExternalResearch,
+    LessonLearned,
     EvidenceItem,
     EvidenceScreenshot,
     EvidencePcap,
@@ -196,6 +197,24 @@ class ExternalResearchInline(admin.TabularInline):
     show_change_link = True
 
 
+class LessonLearnedInline(admin.TabularInline):
+    """
+    Inlines Lessons Learned table entries for this investigation.
+    """
+    model = LessonLearned
+    extra = 0
+    fields = (
+        'issue_identified',
+        'detailed_description',
+        'solution_remediation',
+        'action_owner',
+        'analyst_name',
+        'created_at',
+    )
+    readonly_fields = ('created_at',)
+    show_change_link = True
+
+
 @admin.register(EvidenceScreenshot)
 class EvidenceScreenshotAdmin(UserLabelForeignKeyMixin, admin.ModelAdmin):
     list_display = ('id', 'evidence', 'caption', 'created_by', 'uploaded_at')
@@ -328,6 +347,7 @@ class InvestigationAdmin(UserLabelForeignKeyMixin, admin.ModelAdmin):
         'customer_link',
         'ticket_id',
         'status_badge',
+        'is_customer_reported',
         'lead_analyst_display',
         'evidence_count_display',
         'is_locked',
@@ -335,6 +355,7 @@ class InvestigationAdmin(UserLabelForeignKeyMixin, admin.ModelAdmin):
     )
     list_filter = (
         'status',
+        'is_customer_reported',
         'is_locked',
         'customer',
         'lead_analyst_user',
@@ -354,7 +375,7 @@ class InvestigationAdmin(UserLabelForeignKeyMixin, admin.ModelAdmin):
                 ('investigation_id', 'title'),
                 'customer',
                 ('ticket_id', 'ticket_link'),
-                ('status', 'is_locked'),
+                ('status', 'is_customer_reported', 'is_locked'),
                 ('locked_by', 'locked_at'),
                 ('lead_analyst_user', 'lead_analyst'),
             )
@@ -383,6 +404,7 @@ class InvestigationAdmin(UserLabelForeignKeyMixin, admin.ModelAdmin):
         EvidenceItemInline,
         RelatedIncidentInline,
         ExternalResearchInline,
+        LessonLearnedInline,
     ]
     actions = (
         'action_lock_investigations',
@@ -534,4 +556,38 @@ class ExternalResearchAdmin(admin.ModelAdmin):
     @admin.display(description='Summary')
     def summary_preview(self, obj):
         text = obj.summary or ""
+        return (text[:80] + "...") if len(text) > 80 else text
+
+
+@admin.register(LessonLearned)
+class LessonLearnedAdmin(admin.ModelAdmin):
+    list_display = (
+        'id',
+        'investigation_link',
+        'issue_preview',
+        'action_owner',
+        'analyst_name',
+        'created_at',
+    )
+    list_filter = ('investigation',)
+    search_fields = (
+        'issue_identified',
+        'detailed_description',
+        'solution_remediation',
+        'action_owner',
+        'analyst_name',
+        'investigation__title',
+        'investigation__investigation_id',
+    )
+
+    @admin.display(description='Investigation')
+    def investigation_link(self, obj):
+        if obj.investigation:
+            url = reverse('admin:investigations_investigation_change', args=[obj.investigation.id])
+            return format_html('<a href="{}">{}</a>', url, obj.investigation.title or f"#{obj.investigation.id}")
+        return "-"
+
+    @admin.display(description='Issue Identified')
+    def issue_preview(self, obj):
+        text = obj.issue_identified or obj.detailed_description or ""
         return (text[:80] + "...") if len(text) > 80 else text

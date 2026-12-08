@@ -353,6 +353,10 @@ class Investigation(models.Model):
     ticket_id = models.CharField(max_length=128, blank=True, default="")
     ticket_link = models.CharField(max_length=1024, blank=True, default="")
     status = models.CharField(max_length=32, choices=STATUS_CHOICES, default='INVESTIGATING')
+    is_customer_reported = models.BooleanField(
+        default=False,
+        help_text="Flag indicating a Customer Reported Event (CRE)",
+    )
 
     # Lead analyst selection from tool users
     lead_analyst = models.CharField(max_length=150, blank=True, default="")
@@ -545,6 +549,19 @@ class Investigation(models.Model):
             }
             for ri in self.related_incidents.all()
         ]
+        lessons_learned_list = [
+            {
+                "id": ll.id,
+                "issue_identified": ll.issue_identified,
+                "detailed_description": ll.detailed_description,
+                "solution_remediation": ll.solution_remediation,
+                "action_owner": ll.action_owner,
+                "analyst_name": ll.analyst_name,
+                "created_at": ll.created_at.isoformat() if ll.created_at else None,
+                "updated_at": ll.updated_at.isoformat() if ll.updated_at else None,
+            }
+            for ll in self.lessons_learned.all()
+        ]
         contacts_list = [
             {
                 "id": c.id,
@@ -568,6 +585,7 @@ class Investigation(models.Model):
             "key_customer_contacts": self.key_customer_contacts,
             "customer_contacts": contacts_list,
             "related_escalated_incidents": related_incidents_list,
+            "lessons_learned": lessons_learned_list,
             "key_assets_affected": self.key_assets_affected,
             "key_users_affected": self.key_users_affected,
             "key_malicious_indicators": self.key_malicious_indicators,
@@ -575,6 +593,7 @@ class Investigation(models.Model):
             "external_research_summary": self.external_research_summary,
             "additional_external_research": research_list,
             "status": self.status,
+            "is_customer_reported": self.is_customer_reported,
             "is_locked": self.is_locked,
             "locked_by": self.locked_by.username if self.locked_by_id and self.locked_by else None,
             "locked_at": self.locked_at.isoformat() if self.locked_at else None,
@@ -706,6 +725,44 @@ class ExternalResearch(models.Model):
 
     def __str__(self):
         return f"Research for Investigation #{self.investigation_id}: {self.link}"
+
+
+class LessonLearned(models.Model):
+    investigation = models.ForeignKey(
+        Investigation,
+        on_delete=models.CASCADE,
+        related_name='lessons_learned',
+    )
+    issue_identified = models.TextField(blank=True, default="")
+    detailed_description = models.TextField(blank=True, default="")
+    solution_remediation = models.TextField(blank=True, default="")
+    action_owner = models.TextField(
+        blank=True,
+        default="",
+        help_text="Freeform responsibility field (e.g. Us / SOC, Customer, Joint)",
+    )
+    analyst_name = models.CharField(max_length=150, blank=True, default="")
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ['created_at', 'id']
+
+    @property
+    def project(self):
+        return self.investigation
+
+    @project.setter
+    def project(self, value):
+        self.investigation = value
+
+    @property
+    def project_id(self):
+        return self.investigation_id
+
+    def __str__(self):
+        preview = (self.issue_identified or self.detailed_description or f"Lesson #{self.pk}")[:60]
+        return f"Lesson Learned for Investigation #{self.investigation_id}: {preview}"
 
 
 class EvidenceItem(models.Model):

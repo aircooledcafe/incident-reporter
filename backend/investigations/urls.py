@@ -20,6 +20,7 @@ from .views import (
     EvidenceItemViewSet,
     RelatedIncidentViewSet,
     ExternalResearchViewSet,
+    LessonLearnedViewSet,
     EvidenceScreenshotViewSet,
     EvidencePcapViewSet,
     MitreCatalogAPIView,
@@ -35,6 +36,7 @@ router.register(r'evidence', EvidenceItemViewSet, basename='evidence')
 router.register(r'evidence-items', EvidenceItemViewSet, basename='evidence-item')
 router.register(r'related-incidents', RelatedIncidentViewSet, basename='related-incident')
 router.register(r'external-research', ExternalResearchViewSet, basename='external-research')
+router.register(r'lessons-learned', LessonLearnedViewSet, basename='lesson-learned')
 router.register(r'screenshots', EvidenceScreenshotViewSet, basename='screenshot')
 router.register(r'pcaps', EvidencePcapViewSet, basename='pcap')
 router.register(r'users', UserViewSet, basename='user')

@@ -317,6 +317,24 @@ export const api = {
       method: 'DELETE',
     }),
 
+  // Lessons Learned
+  addLessonLearned: (data) =>
+    request('/lessons-learned/', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(data),
+    }),
+  updateLessonLearned: (id, data) =>
+    request(`/lessons-learned/${enc(id)}/`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(data),
+    }),
+  deleteLessonLearned: (id) =>
+    request(`/lessons-learned/${enc(id)}/`, {
+      method: 'DELETE',
+    }),
+
   // Report Download URLs
   getCsvReportUrl: (projectId) => `${API_BASE}/projects/${enc(projectId)}/report_csv/`,
   getOdtReportUrl: (projectId) => `${API_BASE}/projects/${enc(projectId)}/report_odt/`,
